@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -15,6 +16,7 @@ import (
 	"unicode/utf16"
 
 	"github.com/mushorg/glutton/connection"
+	"github.com/mushorg/glutton/protocols/guard"
 	"github.com/mushorg/glutton/protocols/tcp/rdp"
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/require"
@@ -531,6 +533,96 @@ func TestHandleRDPTLSDisconnectAfterClientHello(t *testing.T) {
 	events := waitProduced(t, hp).decoded.([]parsedRDP)
 	require.GreaterOrEqual(t, len(events), 3)
 	require.Equal(t, "TLSClientHello", events[2].Command)
+}
+
+// CR + TLS 1.2-only ClientHello (no key_share, ECDHE suites) from a capture on
+// tcp/8888, JA4 t12i220900_560f53e7a786_a92c7c6a82fe. The event had only the
+// read frames and endReason client_close, which hid whether the server flight
+// was ever sent.
+var (
+	rdpCRCredSSPEarlyAuth = mustDecodeBase64("AwAAKiXgAAAAAABDb29raWU6IG1zdHNoYXNoPXRlc3QNCgEACAAKAAAA")
+	rdpHelloTLS12Only     = mustDecodeBase64("FgMBAOYBAADiAwO6ZnWrpnsIbwAyu+l6MU6Pz8vtg+baA4MdVrqXHDz1GiBVI073MqigQuDgknqIJ71stkTHDu3jjSQSV37yaPMNBQAswCvAL8AswDDMqcyowAnAE8AKwBQAnACdAC8ANcASAArAI8AnADzAB8ARAAUBAABtAAsAAgEA/wEAAQAAFwAAABIAAAAFAAUBAAAAAAAKAAoACAAdABcAGAAZAA0AFgAUCAQEAwgHCAUIBgQBBQEGAQUDBgMAMgAaABgIBAQDCAcIBQgGBAEFAQYBBQMGAwIBAgMAKwAHBgMDAwIDAQ==")
+)
+
+func mustDecodeBase64(s string) []byte {
+	b, err := base64.StdEncoding.DecodeString(s)
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+// rdpRefusingConn lets allow writes through, then refuses every write the way
+// a guard.Conn over its reply budget does.
+type rdpRefusingConn struct {
+	net.Conn
+	allow int
+}
+
+func (c *rdpRefusingConn) Write(p []byte) (int, error) {
+	if c.allow <= 0 {
+		return 0, guard.ErrLimited
+	}
+	c.allow--
+	return c.Conn.Write(p)
+}
+
+// startRDPTLS12 sends the captured CR and TLS 1.2 ClientHello to HandleRDP
+// over conn wrap(serverConn) and returns the client side.
+func startRDPTLS12(t *testing.T, wrap func(net.Conn) net.Conn) (net.Conn, *fakeHoneypot, <-chan error) {
+	t.Helper()
+	client, serverConn := net.Pipe()
+	t.Cleanup(func() { _ = client.Close() })
+	hp := newFakeHoneypot()
+	done := make(chan error, 1)
+	go func() {
+		done <- HandleRDP(context.Background(), wrap(serverConn), connection.Metadata{}, &recordingLogger{}, hp)
+	}()
+	require.NoError(t, client.SetDeadline(time.Now().Add(5*time.Second)))
+	_, err := client.Write(rdpCRCredSSPEarlyAuth)
+	require.NoError(t, err)
+	_, err = io.ReadFull(client, make([]byte, 19))
+	require.NoError(t, err)
+	_, err = client.Write(rdpHelloTLS12Only)
+	require.NoError(t, err)
+	return client, hp, done
+}
+
+func TestHandleRDPTLS12OnlyHello(t *testing.T) {
+	client, hp, done := startRDPTLS12(t, func(c net.Conn) net.Conn { return c })
+	// net.Pipe hands over one Write per Read: this is the whole server flight.
+	buf := make([]byte, 16<<10)
+	n, err := client.Read(buf)
+	require.NoError(t, err)
+	require.Equal(t, []byte{0x16, 0x03, 0x03}, buf[:3], "TLS 1.2 handshake record")
+	require.Equal(t, byte(0x02), buf[5], "ServerHello")
+	require.NoError(t, client.Close())
+	waitRDPDone(t, done)
+
+	produced := waitProduced(t, hp)
+	require.Empty(t, hp.produced, "exactly one event per session")
+	require.Equal(t, "t12i220900_560f53e7a786_a92c7c6a82fe", produced.tls.JA4)
+	events := produced.decoded.([]parsedRDP)
+	require.Equal(t, []string{"read:ConnectionRequest", "write:ConnectionConfirm", "read:TLSClientHello", "write:TLSHandshake"}, rdpCommands(events))
+	require.Equal(t, rdpHelloTLS12Only, events[2].Payload)
+	require.Equal(t, buf[:n], events[3].Payload)
+	require.Empty(t, events[3].Error)
+}
+
+// A server flight the reply guard refuses still gets a write frame naming why,
+// and the session ends with write_error rather than client_close.
+func TestHandleRDPTLSHandshakeWriteLimited(t *testing.T) {
+	_, hp, done := startRDPTLS12(t, func(c net.Conn) net.Conn { return &rdpRefusingConn{Conn: c, allow: 1} })
+	waitRDPDone(t, done)
+
+	produced := waitProduced(t, hp)
+	require.Empty(t, hp.produced, "exactly one event per session")
+	require.Equal(t, connection.EndWriteError, produced.endReason)
+	require.Equal(t, "t12i220900_560f53e7a786_a92c7c6a82fe", produced.tls.JA4)
+	require.Empty(t, produced.tls.Cipher)
+	events := produced.decoded.([]parsedRDP)
+	require.Equal(t, []string{"read:ConnectionRequest", "write:ConnectionConfirm", "read:TLSClientHello", "write:TLSHandshake"}, rdpCommands(events))
+	require.Equal(t, parsedRDP{Direction: "write", Command: "TLSHandshake", Error: "reply over budget"}, events[3])
 }
 
 // rdpX224DT wraps an MCS PDU in TPKT + X.224 Data.

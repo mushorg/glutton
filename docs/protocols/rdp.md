@@ -46,6 +46,7 @@ Sessions are capped at 128 frames (`endReason` `max_frames`).
 | `client_info` | `ClientInfo` | TS_INFO_PACKET, see [Client Info](#client-info). |
 | `payload` | all | Raw wire bytes. |
 | `truncated` | all | A capture cap dropped trailing bytes. |
+| `error` | `TLSHandshake` | Why the server flight could not be sent: `reply over budget` (the `tcp_reply_limit` guard dropped it) or `write failed`. The frame may then have no `payload`, and the session ends with `endReason` `write_error`. |
 
 Client passwords (`nla_password`, `client_info.password`) are guessing attempts,
 not secrets, so they are recorded in plaintext.
@@ -57,7 +58,7 @@ not secrets, so they are recorded in plaintext.
 | `ConnectionRequest` | read | X.224 Connection Request. |
 | `ConnectionConfirm` | write | X.224 Connection Confirm. |
 | `TLSClientHello` | read | All client handshake bytes (capped, `truncated` if cut). SNI/ALPN are in the event's `tls` field. |
-| `TLSHandshake` | write | The server's handshake flight. |
+| `TLSHandshake` | write | The server's handshake flight, or an `error` frame if it could not be sent. |
 | `NTLMNegotiate` | read | CredSSP NTLM Type 1. |
 | `NTLMChallenge` | write | CredSSP NTLM Type 2 reply. |
 | `NTLMAuthenticate` | read | CredSSP NTLM Type 3. |

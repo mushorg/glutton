@@ -46,6 +46,9 @@ type parsedRDP struct {
 	Header      *rdp.TKIPHeader `json:"header,omitempty"`
 	Payload     []byte          `json:"payload,omitempty"`
 	Truncated   bool            `json:"truncated,omitempty"`
+	// Error says why a write failed (TLSHandshake writes): "reply over
+	// budget" or "write failed".
+	Error string `json:"error,omitempty"`
 }
 
 const (
@@ -71,17 +74,22 @@ type rdpServer struct {
 }
 
 // rdpWriteRecorder copies what is written to the connection while on is set,
-// so the server's side of the TLS handshake can be stored as one frame.
+// so the server's side of the TLS handshake can be stored as one frame. err
+// keeps the first write error seen while on.
 type rdpWriteRecorder struct {
 	net.Conn
 	buf bytes.Buffer
 	on  bool
+	err error
 }
 
 func (c *rdpWriteRecorder) Write(b []byte) (int, error) {
 	n, err := c.Conn.Write(b)
 	if c.on && n > 0 {
 		c.buf.Write(b[:n])
+	}
+	if c.on && err != nil && c.err == nil {
+		c.err = err
 	}
 	return n, err
 }
@@ -340,16 +348,26 @@ func handleRDP(ctx context.Context, conn net.Conn, md connection.Metadata, logge
 				Payload:   info.Hello,
 				Truncated: info.Truncated,
 			})
-			if rec.buf.Len() > 0 {
-				server.events = append(server.events, parsedRDP{
+			// A failed write still gets a frame (possibly without payload), so
+			// the event shows the honeypot tried to answer and why it could not.
+			if rec.buf.Len() > 0 || rec.err != nil {
+				fr := parsedRDP{
 					Direction: "write",
 					Command:   rdp.CmdTLSHandshake,
-					Payload:   append([]byte(nil), rec.buf.Bytes()...),
-				})
+					Error:     writeErrorName(rec.err),
+				}
+				if rec.buf.Len() > 0 {
+					fr.Payload = append([]byte(nil), rec.buf.Bytes()...)
+				}
+				server.events = append(server.events, fr)
 			}
 			if hsErr != nil {
 				logger.Debug("RDP TLS handshake failed", slog.String("protocol", "rdp"), producer.ErrAttr(hsErr))
-				endReason = connection.EndClientClose
+				if rec.err != nil {
+					endReason = connection.EndWriteError
+				} else {
+					endReason = connection.EndReasonFromRead(hsErr)
+				}
 				return nil
 			}
 			tlsDone = true
