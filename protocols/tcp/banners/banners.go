@@ -325,6 +325,11 @@ func ForPort(port uint16) (Response, bool) {
 		// ASDUs (general interrogation) need a session, so record them and keep
 		// the connection open rather than sending random bytes
 		return Response{Name: "iec104", NoReply: true}, true
+	case 6633, 6653:
+		// OpenFlow controller: HELLO and ECHO_REQUEST are matched in
+		// ForPayload; a switch's other messages (FEATURES_REPLY, PACKET_IN)
+		// get no reply and the connection stays open
+		return Response{Name: "openflow", NoReply: true}, true
 	case 1200, 2455:
 		// CODESYS V2 runtime: the discovery query is matched in ForPayload
 		return Response{Name: "codesys", Silent: true}, true
@@ -538,6 +543,7 @@ var payloadMatchers = []func(data []byte) (Response, bool){
 	smartInstallProbeReply,
 	lockdownReply,
 	iec104Reply,
+	openflowReply,
 	func(data []byte) (Response, bool) {
 		if !isFoxHello(data) {
 			return Response{}, false
