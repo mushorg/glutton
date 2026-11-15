@@ -246,6 +246,18 @@ func (rs *rdpServer) flushPending() {
 
 // HandleRDP takes a net.Conn and does basic RDP communication
 func HandleRDP(ctx context.Context, conn net.Conn, md connection.Metadata, logger interfaces.Logger, h interfaces.Honeypot) error {
+	return handleRDP(ctx, conn, md, logger, h, false)
+}
+
+// HandleRDPAfterTLS serves an RDP client whose TLS the catch-all already
+// terminated in-band (a TLS-first NLA client on a port without an rdp rule):
+// conn is the decrypted stream and the session starts at CredSSP. The
+// handshake is on md.TLS, so the event has no TLS frames of its own.
+func HandleRDPAfterTLS(ctx context.Context, conn net.Conn, md connection.Metadata, logger interfaces.Logger, h interfaces.Honeypot) error {
+	return handleRDP(ctx, conn, md, logger, h, true)
+}
+
+func handleRDP(ctx context.Context, conn net.Conn, md connection.Metadata, logger interfaces.Logger, h interfaces.Honeypot, afterTLS bool) error {
 	server := &rdpServer{
 		events: []parsedRDP{},
 		conn:   conn,
@@ -271,8 +283,11 @@ func HandleRDP(ctx context.Context, conn net.Conn, md connection.Metadata, logge
 		return certErr
 	}
 
+	// After an in-band handoff the client saw the catch-all's certificate,
+	// not rdpCert, so there is no key to bind pubKeyAuth to: NLA is never
+	// accepted, and the Authenticate gets STATUS_LOGON_FAILURE.
 	var subjectPublicKey []byte
-	if len(rdpCert.Certificate) > 0 {
+	if !afterTLS && len(rdpCert.Certificate) > 0 {
 		if c, err := x509.ParseCertificate(rdpCert.Certificate[0]); err == nil {
 			subjectPublicKey = rdp.SubjectPublicKey(c)
 		}
@@ -283,7 +298,7 @@ func HandleRDP(ctx context.Context, conn net.Conn, md connection.Metadata, logge
 	rd := conn
 	var ntlmNegotiateFlags uint32
 	var serverChallenge []byte
-	tlsDone := false
+	tlsDone := afterTLS
 	for {
 		if len(server.events) >= rdpMaxFrames {
 			logger.Debug("RDP frame limit reached", slog.String("protocol", "rdp"))

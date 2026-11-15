@@ -227,7 +227,7 @@ func catchAllTCP(log interfaces.Logger, h interfaces.Honeypot) TCPHandlerFunc {
 	return func(ctx context.Context, conn net.Conn, md connection.Metadata) error {
 		// server-first ports (SSH, POP3, ...) greet before the client speaks,
 		// so peeking for client bytes would stall them until the timeout
-		opts := tcp.Options{AfterTLS: httpAfterTLS(log, h)}
+		opts := tcp.Options{AfterTLS: afterTLSHandoff(log, h)}
 		if tcp.HasServerBanner(md.TargetPort) {
 			return tcp.HandleTCPWith(ctx, conn, md, log, h, opts)
 		}
@@ -577,23 +577,28 @@ func looksLikeHTTPRequest(b []byte) bool {
 	return false
 }
 
-// httpAfterTLS hands HTTP the catch-all decrypted in-band (HTTPS scanners on
-// ports without a tls: rule) to the HTTP handler. It waits for the client's
-// first message under the timeout HandleTCP set; anything else, silence
-// included, stays with the catch-all, which reads the buffered bytes or
-// error next.
-func httpAfterTLS(log interfaces.Logger, h interfaces.Honeypot) tcp.Handoff {
+// afterTLSHandoff hands a session the catch-all decrypted in-band (TLS on a
+// port without a tls: rule) to the handler of the protocol inside: HTTP
+// (HTTPS scanners) or RDP (TLS-first NLA clients whose first message is a
+// CredSSP NTLM Negotiate). It waits for the client's first message under the
+// timeout HandleTCP set; anything else, silence included, stays with the
+// catch-all, which reads the buffered bytes or error next.
+func afterTLSHandoff(log interfaces.Logger, h interfaces.Honeypot) tcp.Handoff {
 	return func(ctx context.Context, conn net.Conn, md connection.Metadata) (net.Conn, bool, error) {
 		bufConn := newBufferedConn(conn)
 		if _, err := bufConn.peek(1); err != nil {
 			return bufConn, false, nil
 		}
-		// a TLS record is decrypted whole, so the method is normally buffered
-		snip, _ := bufConn.peek(min(bufConn.r.Buffered(), httpMethodPeek))
-		if !looksLikeHTTPRequest(snip) {
-			return bufConn, false, nil
+		// a TLS record is decrypted whole, so the first message is normally
+		// buffered in full
+		snip, _ := bufConn.peek(bufConn.r.Buffered())
+		switch {
+		case looksLikeHTTPRequest(snip[:min(len(snip), httpMethodPeek)]):
+			return bufConn, true, handleDetectedHTTP(ctx, bufConn, md, log, h)
+		case rdp.LooksLikeCredSSPNegotiate(snip):
+			return bufConn, true, tcp.HandleRDPAfterTLS(ctx, bufConn, md, log, h)
 		}
-		return bufConn, true, handleDetectedHTTP(ctx, bufConn, md, log, h)
+		return bufConn, false, nil
 	}
 }
 
@@ -819,7 +824,7 @@ func nvmsOrTCP(log interfaces.Logger, h interfaces.Honeypot) TCPHandlerFunc {
 		if snip, err := bufConn.peek(nvms9000.PeekLen); err == nil && nvms9000.LooksLikeNVMS(snip) {
 			return tcp.HandleNVMS9000(ctx, bufConn, md, log, h)
 		}
-		return tcp.HandleTCPWith(ctx, bufConn, md, log, h, tcp.Options{AfterTLS: httpAfterTLS(log, h)})
+		return tcp.HandleTCPWith(ctx, bufConn, md, log, h, tcp.Options{AfterTLS: afterTLSHandoff(log, h)})
 	}
 }
 

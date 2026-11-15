@@ -102,6 +102,14 @@ func IsTSRequest(data []byte) bool {
 	return len(data) >= 2 && data[0] == 0x30
 }
 
+// LooksLikeCredSSPNegotiate reports a CredSSP TSRequest carrying an NTLM
+// Negotiate (bare or SPNEGO-wrapped): the first message an NLA client sends
+// inside TLS. The catch-all uses it to route TLS-first RDP clients, which skip
+// the X.224 Connection Request, to the RDP handler.
+func LooksLikeCredSSPNegotiate(data []byte) bool {
+	return IsTSRequest(data) && ParseCredSSP(data).NTLMType == NTLMMsgNegotiate
+}
+
 func domainCommand(typ int) string {
 	switch typ {
 	case mcsErectDomainRequest:
