@@ -174,6 +174,7 @@ func MapTCPProtocolHandlers(log interfaces.Logger, h interfaces.Honeypot) map[st
 		"imap":       bindTCP(tcp.HandleIMAP, log, h),
 		"whois":      bindTCP(tcp.HandleWHOIS, log, h),
 		"ident":      bindTCP(tcp.HandleIdent, log, h),
+		"jdwp":       bindTCP(tcp.HandleJDWP, log, h),
 		"rsync":      bindTCP(tcp.HandleRsync, log, h),
 		"dns":        bindTCP(tcp.HandleDNS, log, h),
 		"acpp":       bindTCP(tcp.HandleACPP, log, h),
