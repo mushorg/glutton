@@ -82,6 +82,7 @@ func TestMakeEventTCPEnvelope(t *testing.T) {
 
 	ev, err := p.makeEventTCP("smb", conn, md, payload, decoded)
 	require.NoError(t, err)
+	require.Equal(t, "glutton", ev.Honeypot)
 	require.Equal(t, "tcp", ev.Transport)
 	require.Equal(t, "smb", ev.Handler)
 	require.Equal(t, []string{"tcp", "smb"}, ev.Handlers)
@@ -115,6 +116,7 @@ func TestMakeEventUDPEnvelope(t *testing.T) {
 
 	ev, err := p.makeEventUDP("udp", src, dst, md, []byte{1, 2, 3}, decoded)
 	require.NoError(t, err)
+	require.Equal(t, "glutton", ev.Honeypot)
 	require.Equal(t, "udp", ev.Transport)
 	require.Equal(t, "203.0.113.8", ev.SrcHost)
 	require.Equal(t, "198.51.100.9", ev.DstHost)

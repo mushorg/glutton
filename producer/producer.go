@@ -43,8 +43,13 @@ type Producer struct {
 	hpfChannel    chan []byte
 }
 
+// honeypotName is the honeypot field of every event. Collectors that get events
+// from several kinds of honeypots, such as Ochi, tell them apart by it.
+const honeypotName = "glutton"
+
 // Event is a struct for glutton events
 type Event struct {
+	Honeypot      string    `json:"honeypot,omitempty"`
 	Timestamp     time.Time `json:"timestamp,omitempty"`
 	StartedAt     time.Time `json:"startedAt,omitempty"`
 	DurationMs    int64     `json:"durationMs,omitempty"`

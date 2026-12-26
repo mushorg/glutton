@@ -123,6 +123,7 @@ Example producer event shape:
 
 ```json
 {
+  "honeypot": "glutton",
   "timestamp": "2026-05-15T12:00:00Z",
   "transport": "tcp",
   "srcHost": "203.0.113.10",

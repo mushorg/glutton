@@ -101,6 +101,7 @@ func (p *Producer) makeEventTCP(handler string, conn net.Conn, md connection.Met
 	}
 
 	event := Event{
+		Honeypot:  honeypotName,
 		Timestamp: time.Now().UTC(),
 		Transport: "tcp",
 		SrcHost:   host,
@@ -141,6 +142,7 @@ func (p *Producer) makeEventUDP(handler string, srcAddr, dstAddr *net.UDPAddr, m
 	}
 
 	event := Event{
+		Honeypot:  honeypotName,
 		Timestamp: time.Now().UTC(),
 		Transport: "udp",
 		SrcHost:   srcIP,
