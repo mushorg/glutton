@@ -5,6 +5,8 @@ Guidance for agents working on Glutton, with a focus on protocol handlers. Read
 [docs/protocols/adding-a-protocol.md](docs/protocols/adding-a-protocol.md) for the
 end-to-end checklist (registration, rules, Spicy). This file describes the
 canonical shape of a handler so new or refactored handlers stay consistent.
+[protocols/AGENTS.md](protocols/AGENTS.md) helps you choose an analogue, a reply
+strategy and a route; read it before you add or change a handler.
 
 ## Where things live
 
@@ -143,7 +145,7 @@ Decoded JSON field names are the contract with Ochi/analysis. Keep `direction` a
 | `protocols/tcp/http.go` | keep-alive HTTP | Groups frames by `session` cookie across TCP connections into one produced event; `/mcp`/`/sse` hand off to MCP. Shares [`protocols/tcp/session.go`](protocols/tcp/session.go) with MCP. |
 | `protocols/tcp/mcp.go` | HTTP JSON-RPC session | Streamable HTTP MCP; groups frames by `Mcp-Session-Id` across TCP connections into one produced event. Shares [`protocols/tcp/session.go`](protocols/tcp/session.go) with HTTP. |
 | `protocols/tcp/proxy_tcp.go` | transparent proxy | Per-direction capture with byte caps and `truncated` flag. |
-| `protocols/udp/kerberos.go` | parse-only UDP | DER AS-REQ/TGS-REQ tagging; no KRB-ERROR/AS-REP. Generic `udp` peeks APPLICATION 10/12. |
+| `protocols/udp/kerberos.go` | request/response UDP | DER AS-REQ/TGS-REQ tagging; answers an AS-REQ that names a realm with a `KRB-ERROR` (pre-authentication required), never an AS-REP. Generic `udp` peeks APPLICATION 10/12. |
 
 ## Checklist for a new or changed handler
 
