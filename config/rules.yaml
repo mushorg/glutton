@@ -66,6 +66,9 @@ rules:
   - match: tcp dst port 113
     type: conn_handler
     target: ident
+  - match: tcp dst port 5000
+    type: conn_handler
+    target: jdwp
   - match: tcp dst port 53
     type: conn_handler
     target: dns

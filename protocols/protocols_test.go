@@ -128,6 +128,7 @@ func TestMapTCPProtocolHandlers(t *testing.T) {
 	require.Contains(t, m, "imap", "expected IMAP handler")
 	require.Contains(t, m, "whois", "expected WHOIS handler")
 	require.Contains(t, m, "ident", "expected Ident handler")
+	require.Contains(t, m, "jdwp", "expected JDWP handler")
 	require.Contains(t, m, "dcerpc", "expected DCE/RPC handler")
 	require.Contains(t, m, "rsync", "expected rsync handler")
 	require.Contains(t, m, "dns", "expected DNS handler")
