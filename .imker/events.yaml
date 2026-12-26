@@ -1,0 +1,66 @@
+# How Glutton describes a session, for Imker, a tool that groups and triages honeypot events.
+# The events are producer.Event, see docs/logging.md. Keep this file in step with it.
+version: 1
+
+event:
+  time: timestamp
+  duration_ms: durationMs
+  transport: transport
+  src_host: srcHost
+  src_port: srcPort
+  dst_port: dstPort
+  handler: handler
+  handlers: handlers
+  scanner: scanner
+  sensor_id: sensorID
+  sensor_version: sensorVersion
+  end_reason: endReason
+  payload_hash: payloadHash
+  payload: payload # the first bytes of the session
+  frames: decoded
+
+frame:
+  direction: direction
+  client: read
+  honeypot: write
+  command: command
+  path: path
+  status: status
+  payload: payload
+  text: message # text protocols, such as telnet
+  truncated: truncated
+  withheld:
+    - dropped # by the udp_reply_limit budget
+    - error # why a reply could not be sent
+  frames: http # requests and replies inside a tunnel, such as SOCKS
+
+flags:
+  catch_all:
+    - event.handler: [tcp, udp]
+  random_reply:
+    - write.status: random
+  refused:
+    # Three digits starting with 4 or 5 mean failure in HTTP, SIP, SMTP and FTP.
+    - last.status: { match: '^[45][0-9]{2}$' }
+    # The names that the handlers give to replies which turn a request down.
+    - last.status: { match: '(?i)error|fail|denied|reject|refused|invalid|not[-_ ]?(found|supported|implemented|allowed)|un(supported|known|authorized)' }
+  honeypot_closed:
+    # UDP has no connection; every UDP handler reports handler_close.
+    - event.transport: tcp
+      event.endReason: [handler_close, max_frames, evicted]
+  write_error:
+    - event.endReason: write_error
+  handshake_failed:
+    - event.tls: { present: true }
+      event.tls.cipher: { present: false }
+
+explain:
+  fields:
+    variant: The persona or the kind of reply that the honeypot chose. It changes them on purpose when a source returns, so a refusal can be a planned variant.
+    visit: How many times this source has come back.
+    tool: The client software that the honeypot recognized.
+  values:
+    1.2.3.4: Stands for the address of the sensor. It replaced the real address after the session, so lengths and checksums in a payload that contains it can be wrong.
+
+# The pages say what each handler does on purpose, such as replies that it leaves out.
+notes: docs/protocols/{handler}.md
