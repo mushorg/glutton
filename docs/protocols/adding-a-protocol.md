@@ -20,44 +20,99 @@ Create `protocols/tcp/example.go`:
 package tcp
 
 import (
+	"bufio"
 	"context"
-	"fmt"
+	"errors"
+	"log/slog"
 	"net"
+	"strings"
 
 	"github.com/mushorg/glutton/connection"
+	"github.com/mushorg/glutton/producer"
+	"github.com/mushorg/glutton/protocols/helpers"
 	"github.com/mushorg/glutton/protocols/interfaces"
 )
 
-type decodedExample struct {
-	Greeting string `json:"greeting,omitempty"`
+const (
+	exampleMaxLine   = 1024
+	exampleMaxFrames = 100
+)
+
+type parsedExample struct {
+	Direction string `json:"direction,omitempty"`
+	Command   string `json:"command,omitempty"`
+	Payload   []byte `json:"payload,omitempty"`
+	Truncated bool   `json:"truncated,omitempty"`
 }
 
-func HandleExample(ctx context.Context, conn net.Conn, md connection.Metadata, logger interfaces.Logger, h interfaces.Honeypot) error {
-	defer conn.Close()
+type exampleServer struct {
+	events []parsedExample
+	conn   net.Conn
+	reader *bufio.Reader
+}
 
-	if err := h.UpdateConnectionTimeout(ctx, conn); err != nil {
+// read records one line, or the start of a line that exceeds the cap.
+func (s *exampleServer) read() error {
+	line, err := s.reader.ReadSlice('\n')
+	if len(line) == 0 {
 		return err
 	}
-
-	buf := make([]byte, 256)
-	n, err := conn.Read(buf)
-	if err != nil {
-		return fmt.Errorf("failed to read example payload: %w", err)
+	frame := parsedExample{
+		Direction: "read",
+		Payload:   append([]byte(nil), line...), // the reader reuses its buffer
+		Truncated: errors.Is(err, bufio.ErrBufferFull),
 	}
-	payload := buf[:n]
-
-	logger.Info("example protocol request handled")
-
-	if err := h.ProduceTCP("example", conn, md, payload, decodedExample{Greeting: string(payload)}); err != nil {
-		logger.Error("failed to produce example event", "error", err)
+	if fields := strings.Fields(string(line)); len(fields) > 0 {
+		frame.Command = strings.ToUpper(fields[0])
 	}
-
-	_, err = conn.Write([]byte("OK\r\n"))
+	s.events = append(s.events, frame)
 	return err
+}
+
+func (s *exampleServer) write(data []byte) error {
+	if _, err := s.conn.Write(data); err != nil {
+		return err
+	}
+	s.events = append(s.events, parsedExample{Direction: "write", Payload: data})
+	return nil
+}
+
+// HandleExample answers every line with OK and produces one event per connection.
+func HandleExample(ctx context.Context, conn net.Conn, md connection.Metadata, logger interfaces.Logger, h interfaces.Honeypot) error {
+	server := &exampleServer{conn: conn, reader: bufio.NewReaderSize(conn, exampleMaxLine)}
+	endReason := connection.EndHandlerClose
+	defer func() {
+		md.EndReason = endReason
+		if err := h.ProduceTCP("example", conn, md, helpers.FirstOrEmpty[parsedExample](server.events).Payload, server.events); err != nil {
+			logger.Error("Failed to produce message", slog.String("protocol", "example"), producer.ErrAttr(err))
+		}
+		if err := conn.Close(); err != nil {
+			logger.Debug("Failed to close connection", slog.String("protocol", "example"), producer.ErrAttr(err))
+		}
+	}()
+
+	for len(server.events) < exampleMaxFrames {
+		if err := h.UpdateConnectionTimeout(ctx, conn); err != nil {
+			logger.Debug("Failed to set connection timeout", slog.String("protocol", "example"), producer.ErrAttr(err))
+			endReason = connection.EndTimeout
+			return nil
+		}
+		if err := server.read(); err != nil {
+			logger.Debug("Failed to read data", slog.String("protocol", "example"), producer.ErrAttr(err))
+			endReason = connection.EndReasonFromRead(err)
+			return nil
+		}
+		if err := server.write([]byte("OK\r\n")); err != nil {
+			endReason = connection.EndWriteError
+			return err
+		}
+	}
+	endReason = connection.EndMaxFrames
+	return nil
 }
 ```
 
-Style references in-tree: `protocols/tcp/http.go`, `protocols/tcp/tcp.go`, `protocols/tcp/mongodb.go` cover different interaction depths and decoded shapes.
+The handler emits a single event when the connection ends, so everything it reads and writes is collected first. [AGENTS.md](https://github.com/mushorg/glutton/blob/main/AGENTS.md) explains the rules behind this shape, and [protocols/AGENTS.md](https://github.com/mushorg/glutton/blob/main/protocols/AGENTS.md) lists an in-tree handler to copy from for each kind of protocol.
 
 For array-of-frames handlers, JSON field names should match the shared contract in `AGENTS.md` and `docs/logging.md` (document the decoded shape in `docs/protocols/<name>.md` and link it from the handler table in `docs/logging.md`): `direction`, `payload`, plus `command` / `path` / `status` / `truncated` when those facts are already parsed. Do not add a shared Go frame type.
 
@@ -115,16 +170,19 @@ if err != nil {
 
 Consume `parsed.Fields` in the handler. Do not move connection lifecycle, logging, producer calls, or fake responses into Spicy.
 
-## 7. Optional: detect from the generic TCP path
+## 7. Optional: detect from the catch-all path
 
-The generic `tcp` target peeks at initial bytes. SOCKS, RDP and HTTP request lines are detected in Go; when Spicy is enabled it also calls the `tcp` parser to classify HTTP or MongoDB payloads. To add a detector:
+The generic `tcp` and `udp` targets check the first client bytes against a table of detectors and hand matching traffic to the dedicated handler. To add a detector:
 
-1. extend `protocols/spicy/parsers/tcp.spicy`
-2. regenerate parser artifacts with `make spicy`
-3. update the switch in `protocols/protocols.go`
-4. add parser and routing tests
+1. write a strict `LooksLike...` function in the protocol's sub-package that checks the framing, not only the first byte
+2. add an entry to `catchAllMatchers` in `protocols/protocols.go` (TCP) or `udpMatchers` in `protocols/udp/udp.go` (UDP)
+3. add a routing test, and a negative test which proves that similar traffic still reaches the catch-all (see `protocols/catchall_dispatch_test.go`)
 
-Only do this for protocols that should be detected from catch-all TCP. If the protocol has a stable port, a dedicated rule is simpler.
+If several detectors match, one is picked at random and remembered for the source.
+
+When Spicy is enabled, TCP traffic that no detector matches also goes through the `tcp` parser, which classifies HTTP and MongoDB payloads. To extend that instead, change `protocols/spicy/parsers/tcp.spicy`, run `make spicy`, and handle the new result in `catchAllTCP` in `protocols/protocols.go`.
+
+Only do this for protocols that should be detected from catch-all traffic. If the protocol has a stable port, a dedicated rule is simpler.
 
 ## 8. Verify
 
