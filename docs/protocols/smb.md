@@ -34,6 +34,10 @@ fields are described in [Logging and producers](../logging.md#decoded-data).
 | `xor_key` | Trans2 Session Setup reads | Recovered DoublePulsar XOR key (hex), set when the obfuscated payload was successfully de-obfuscated. |
 | `decoded_hash` | Trans2 Session Setup reads | SHA-256 of the de-obfuscated DoublePulsar payload, also stored under `payloads/smb/`. |
 | `variant` / `visit` | DoublePulsar replies | `clean` or `infected` and the source's visit number, on emulated ping/exec/kill replies only. |
+| `dialects` | SMB2 NEGOTIATE reads | Offered dialect names (`2.0.2`, `2.1`, `3.0`, `3.0.2`, `3.1.1`; unknown values as `0xNNNN`). |
+| `capabilities` | SMB2 NEGOTIATE reads | Named SMB2 capability flags (`DFS`, `LEASING`, `LARGE_MTU`, `MULTI_CHANNEL`, `PERSISTENT_HANDLES`, `DIRECTORY_LEASING`, `ENCRYPTION`; leftover bits as `0xNNNNNNNN`). |
+| `signing_algorithms` | SMB2 NEGOTIATE reads | Algorithms from the 3.1.1 `SIGNING_CAPABILITIES` context (`HMAC-SHA256`, `AES-CMAC`, `AES-GMAC`). Absent when dialect 3.1.1 is not offered or the context is missing/truncated. |
+| `session_flags` | SMB2 SESSION_SETUP reads | Named request flags; `BINDING` is set when the client is binding the session to this connection (SMB Multichannel). |
 | `payload` | all | Raw wire bytes, length prefix included. |
 | `truncated` | all | A capture cap dropped trailing bytes. |
 
@@ -55,6 +59,8 @@ with `truncated` set.
 nmap's `nmap-share-test` probe share is answered with `STATUS_BAD_NETWORK_NAME`.
 
 **Session Setup / NTLM.** Basic Session Setup copies `native_os` / `native_lanman` / `account`, plus `password` when the client sent a plaintext password (or `lm_response` / `ntlm_response` hex when it sent challenge responses). Extended-security Session Setup drives SPNEGO/NTLMSSP: a Type 1 NEGOTIATE is answered with a Type 2 CHALLENGE and `STATUS_MORE_PROCESSING_REQUIRED`; a Type 3 AUTHENTICATE is accepted and its `account` / `domain` / `workstation` recorded. The NTLMSSP challenge-response is not decoded; it remains in the raw `payload`. The Negotiate reply advertises extended security only to a client that asked for it.
+
+**SMB2 NEGOTIATE and session bind (CVE-2026-126983 visibility).** SMB2 read frames are still answered as SMB 2.0.2. A parseable NEGOTIATE records the client's offered `dialects` and `capabilities`, and, when 3.1.1 is offered, `signing_algorithms` from the negotiate contexts. SESSION_SETUP records `session_flags` when `BINDING` is set. These fields are the on-wire preconditions of the SMB 3.1.1 AES-GMAC nonce-reuse advisory: GMAC signing plus a Multichannel session bind. Offering `AES-GMAC` is normal for current Windows and Samba clients; it is not itself an exploit. The honeypot does not negotiate 3.1.1, does not sign with GMAC, and cannot observe the man-in-the-middle forgery.
 
 **NT Create AndX.** `path` is the requested filename. A handle opened on an `IPC$` tree is a named pipe; on any other share it is a disk file.
 

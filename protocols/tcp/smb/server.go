@@ -71,6 +71,11 @@ type Event struct {
 	Truncated      bool      `json:"truncated,omitempty"`
 	Variant        string    `json:"variant,omitempty"` // DoublePulsar reply variant, on emulated replies only
 	Visit          int       `json:"visit,omitempty"`   // source's visit number, on emulated replies only
+	// SMB2 NEGOTIATE / SESSION_SETUP parse-only fields (CVE-2026-126983 visibility).
+	Dialects          []string `json:"dialects,omitempty"`
+	SigningAlgorithms []string `json:"signing_algorithms,omitempty"`
+	Capabilities      []string `json:"capabilities,omitempty"`
+	SessionFlags      []string `json:"session_flags,omitempty"`
 }
 
 // Config wires a Server to its connection and its injectable dependencies.
@@ -265,7 +270,7 @@ func (ss *Server) handleSMB2(frame Frame) error {
 	if name == "" {
 		name = "SMB2"
 	}
-	readIdx := ss.recordRead(frame, Event{Command: name})
+	readIdx := ss.recordRead(frame, describeSMB2(pdu, name))
 	// Record the identity from an SMB2 NTLMSSP AUTHENTICATE (no secrets).
 	if ntlm, found := FindNTLMSSP(pdu); found && NTLMMessageType(ntlm) == 3 {
 		ss.recordNTLMIdentity(ParseAuthenticate(ntlm), readIdx)

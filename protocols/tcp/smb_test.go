@@ -614,6 +614,73 @@ func TestHandleSMBStoresSMB2WithoutAbort(t *testing.T) {
 	require.Equal(t, "write", frames[1].Direction)
 }
 
+func smb2HeaderPDU(cmd uint16) []byte {
+	h := make([]byte, 64)
+	h[0] = 0xfe
+	copy(h[1:4], []byte("SMB"))
+	binary.LittleEndian.PutUint16(h[4:6], 64)
+	binary.LittleEndian.PutUint16(h[12:14], cmd)
+	return h
+}
+
+// smb2Negotiate311GMAC is a synthetic MS-SMB2 3.1.1 NEGOTIATE offering
+// AES-GMAC and MULTI_CHANNEL (CVE-2026-126983 preconditions). Not a capture.
+func smb2Negotiate311GMAC() []byte {
+	dialects := []uint16{0x0202, 0x0210, 0x0300, 0x0302, 0x0311}
+	body := make([]byte, 36+len(dialects)*2)
+	binary.LittleEndian.PutUint16(body[0:2], 36)
+	binary.LittleEndian.PutUint16(body[2:4], uint16(len(dialects)))
+	binary.LittleEndian.PutUint16(body[4:6], 0x0001)
+	binary.LittleEndian.PutUint32(body[8:12], 0x00000004|0x00000008|0x00000040)
+	for i, d := range dialects {
+		binary.LittleEndian.PutUint16(body[36+i*2:], d)
+	}
+	pdu := append(smb2HeaderPDU(smb.SMB2CmdNegotiate), body...)
+	for len(pdu)%8 != 0 {
+		pdu = append(pdu, 0)
+	}
+	binary.LittleEndian.PutUint32(pdu[64+28:64+32], uint32(len(pdu)))
+	binary.LittleEndian.PutUint16(pdu[64+32:64+34], 1)
+
+	algs := []uint16{0x0002, 0x0001, 0x0000} // AES-GMAC, AES-CMAC, HMAC-SHA256
+	data := make([]byte, 2+len(algs)*2)
+	binary.LittleEndian.PutUint16(data[0:2], uint16(len(algs)))
+	for i, a := range algs {
+		binary.LittleEndian.PutUint16(data[2+i*2:], a)
+	}
+	ctx := make([]byte, 8+len(data))
+	binary.LittleEndian.PutUint16(ctx[0:2], 0x0008)
+	binary.LittleEndian.PutUint16(ctx[2:4], uint16(len(data)))
+	copy(ctx[8:], data)
+	return append(pdu, ctx...)
+}
+
+func TestHandleSMB2RecordsGMACAndSessionBind(t *testing.T) {
+	client, hp, done := startHandleSMB(t)
+	require.NoError(t, client.SetDeadline(time.Now().Add(2*time.Second)))
+
+	writeSMBFrame(t, client, smb2Negotiate311GMAC())
+	negResp := readSMBFrame(t, client)
+	require.Equal(t, uint16(0x0202), binary.LittleEndian.Uint16(negResp[64+4:64+6]), "still answers SMB 2.0.2")
+
+	ss := make([]byte, 64+24)
+	copy(ss, smb2HeaderPDU(smb.SMB2CmdSessionSetup))
+	binary.LittleEndian.PutUint16(ss[64:66], 25)
+	ss[66] = 0x01 // SMB2_SESSION_FLAG_BINDING
+	writeSMBFrame(t, client, ss)
+	_ = readSMBFrame(t, client)
+
+	ev := finishHandleSMB(t, client, done, hp)
+	frames := ev.decoded.([]parsedSMB)
+	require.GreaterOrEqual(t, len(frames), 4)
+	require.Equal(t, "SMB2_NEGOTIATE", frames[0].Command)
+	require.Equal(t, []string{"2.0.2", "2.1", "3.0", "3.0.2", "3.1.1"}, frames[0].Dialects)
+	require.Equal(t, []string{"AES-GMAC", "AES-CMAC", "HMAC-SHA256"}, frames[0].SigningAlgorithms)
+	require.Equal(t, []string{"LARGE_MTU", "MULTI_CHANNEL", "ENCRYPTION"}, frames[0].Capabilities)
+	require.Equal(t, "SMB2_SESSION_SETUP", frames[2].Command)
+	require.Equal(t, []string{"BINDING"}, frames[2].SessionFlags)
+}
+
 func TestHandleSMBStoresReassembledTransaction(t *testing.T) {
 	var stored []byte
 	orig := smbStore
